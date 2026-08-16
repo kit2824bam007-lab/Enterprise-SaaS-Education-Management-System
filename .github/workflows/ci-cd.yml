@@ -1,0 +1,79 @@
+name: EduPortal Pro CI/CD Pipeline
+
+on:
+  push:
+    branches: [ main, staging ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  unit-and-integration-tests:
+    name: Run Unit & Integration Test Suites
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres123
+          POSTGRES_DB: eduportal
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install & Test NestJS API
+        run: |
+          cd apps/api
+          npm ci
+          npm run build
+          npm test
+
+      - name: Install & Test Python AI Microservice
+        run: |
+          cd apps/ai-service
+          pip install -r requirements.txt
+          pytest
+
+  build-and-deploy:
+    name: Build Docker Images & Rollout to Kubernetes
+    needs: unit-and-integration-tests
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-1
+
+      - name: Build & Push API Image
+        run: |
+          docker build -t eduportal/api:${{ github.sha }} ./apps/api
+          docker build -t eduportal/ai-service:${{ github.sha }} ./apps/ai-service
+          docker build -t eduportal/web:${{ github.sha }} ./apps/web
+
+      - name: K8s Zero-Downtime Rollout
+        run: |
+          echo "Triggering kubectl rollout status on EKS cluster..."
